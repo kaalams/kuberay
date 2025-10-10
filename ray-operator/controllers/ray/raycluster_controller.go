@@ -306,8 +306,19 @@ func (r *RayClusterReconciler) rayClusterReconcile(ctx context.Context, instance
 	for _, fn := range reconcileFuncs {
 		if reconcileErr = fn(ctx, instance); reconcileErr != nil {
 			funcName := runtime.FuncForPC(reflect.ValueOf(fn).Pointer()).Name()
-			logger.Error(reconcileErr, "Error reconcile resources", "function name", funcName)
-			break
+			
+			// Ignore service reconciliation errors as K8s services don't work in this environment (Netflix Titus)
+			// We still attempt to create services, but don't fail reconciliation if they error
+			if strings.HasSuffix(funcName, "reconcileHeadService") ||
+				strings.HasSuffix(funcName, "reconcileHeadlessService") ||
+				strings.HasSuffix(funcName, "reconcileServeService") {
+				logger.Info("Ignoring service reconciliation error (services not used in this environment)", 
+					"function", funcName, "error", reconcileErr)
+				reconcileErr = nil // Clear the error to continue reconciliation
+			} else {
+				logger.Error(reconcileErr, "Error reconcile resources", "function name", funcName)
+				break
+			}
 		}
 	}
 
@@ -911,6 +922,10 @@ func (r *RayClusterReconciler) createService(ctx context.Context, svc *corev1.Se
 	}
 
 	if err := r.Create(ctx, svc); err != nil {
+		if errors.IsAlreadyExists(err) {
+			logger.Info("Service already exists, no need to create")
+			return nil
+		}
 		r.Recorder.Eventf(instance, corev1.EventTypeWarning, string(utils.FailedToCreateService), "Failed creating service %s/%s, %v", svc.Namespace, svc.Name, err)
 		return err
 	}

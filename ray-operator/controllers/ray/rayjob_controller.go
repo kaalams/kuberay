@@ -255,7 +255,8 @@ func (r *RayJobReconciler) Reconcile(ctx context.Context, request ctrl.Request) 
 
 		err = r.reconcileServices(ctx, rayJobInstance, rayClusterInstance)
 		if err != nil {
-			return ctrl.Result{RequeueAfter: RayJobDefaultRequeueDuration}, err
+			// Ignore service reconciliation errors as K8s services don't work in this environment (Netflix Titus)
+			logger.Info("Ignoring service reconciliation error (services not used in this environment)", "error", err)
 		}
 
 		var isSubmitterFinished bool
@@ -890,11 +891,11 @@ func initRayJobStatusIfNeed(ctx context.Context, rayJob *rayv1.RayJob) {
 	}
 
 	if rayJob.Status.RayClusterName == "" {
-		if clusterName := rayJob.Spec.ClusterSelector[utils.RayJobClusterSelectorKey]; clusterName != "" {
-			rayJob.Status.RayClusterName = clusterName
-		} else {
-			rayJob.Status.RayClusterName = utils.GenerateRayClusterName(rayJob.Name)
-		}
+	if clusterName := rayJob.Spec.ClusterSelector[utils.RayJobClusterSelectorKey]; clusterName != "" {
+		rayJob.Status.RayClusterName = clusterName
+	} else {
+		rayJob.Status.RayClusterName = utils.GenerateRayClusterName(rayJob.Name)
+	}
 	}
 
 	if rayJob.Status.JobStatus == "" {

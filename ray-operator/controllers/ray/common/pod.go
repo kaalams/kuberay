@@ -465,7 +465,25 @@ func BuildPod(ctx context.Context, podTemplateSpec corev1.PodTemplateSpec, rayNo
 
 	// TODO (kevin85421): Consider removing the check for the "ray start" string in the future.
 	if !isOverwriteRayContainerCmd && !strings.Contains(cmd, "ray start") {
-		generatedCmd := fmt.Sprintf("%s; %s", ulimitCmd, rayStartCmd)
+		// For worker nodes, if init containers are disabled
+		// add an inline health check to wait for the GCS server before starting the worker.
+		enableInitContainerInjection := getEnableInitContainerInjection()
+		healthCheckCmd := ""
+		if rayNodeType == rayv1.WorkerNode && !enableInitContainerInjection {
+			log.Info("Init containers disabled for worker node, adding inline GCS health check", "fqdnRayIP", fqdnRayIP, "headPort", headPort)
+			// Convert multiline health check to single-line bash command to avoid issues with container runtimes
+			// that don't properly handle multiline commands (e.g., Titus)
+			healthCheckCmd = fmt.Sprintf(
+				"SECONDS=0; while true; do if (( SECONDS <= 120 )); then if ray health-check --address %s:%s > /dev/null 2>&1; then echo \"GCS is ready.\"; break; fi; echo \"$SECONDS seconds elapsed: Waiting for GCS to be ready.\"; else if ray health-check --address %s:%s; then echo \"GCS is ready. Any error messages above can be safely ignored.\"; break; fi; echo \"$SECONDS seconds elapsed: Still waiting for GCS to be ready. For troubleshooting, refer to the FAQ at https://github.com/ray-project/kuberay/blob/master/docs/guidance/FAQ.md.\"; fi; sleep 5; done",
+				fqdnRayIP, headPort, fqdnRayIP, headPort)
+		}
+
+		var generatedCmd string
+		if healthCheckCmd != "" {
+			generatedCmd = fmt.Sprintf("%s; %s; %s", ulimitCmd, healthCheckCmd, rayStartCmd)
+		} else {
+			generatedCmd = fmt.Sprintf("%s; %s", ulimitCmd, rayStartCmd)
+		}
 		log.Info("BuildPod", "rayNodeType", rayNodeType, "generatedCmd", generatedCmd)
 		// replacing the old command
 		pod.Spec.Containers[utils.RayContainerIndex].Command = utils.GetContainerCommand([]string{})

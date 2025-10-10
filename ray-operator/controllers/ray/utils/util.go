@@ -286,6 +286,15 @@ func GenerateHeadServiceName(crdType CRDType, clusterSpec rayv1.RayClusterSpec, 
 // GenerateFQDNServiceName generates a Fully Qualified Domain Name.
 func GenerateFQDNServiceName(ctx context.Context, cluster rayv1.RayCluster, namespace string) string {
 	log := ctrl.LoggerFrom(ctx)
+
+	// Check for per-cluster VIP annotation (Netflix Titus environment)
+	// This MUST be set for each RayCluster since K8s services don't work in Titus
+	if gcsAddress, exists := cluster.Annotations["ray.io/gcs-vip-address"]; exists && gcsAddress != "" {
+		log.Info("Using per-cluster VIP annotation for Ray GCS", "address", gcsAddress, "cluster", cluster.Name)
+		return gcsAddress
+	}
+
+	// Fallback to Kubernetes service discovery (won't work in Netflix Titus)
 	headSvcName, err := GenerateHeadServiceName(RayClusterCRD, cluster.Spec, cluster.Name)
 	if err != nil {
 		log.Error(err, "Failed to generate head service name")
@@ -725,6 +734,18 @@ func IsDeterministicHeadPodNameEnabled() bool {
 // FetchHeadServiceURL fetches the URL that consists of the FQDN for the RayCluster's head service
 // and the port with the given port name (defaultPortName).
 func FetchHeadServiceURL(ctx context.Context, cli client.Client, rayCluster *rayv1.RayCluster, defaultPortName string) (string, error) {
+	log := ctrl.LoggerFrom(ctx)
+
+	// Check for per-cluster VIP annotation (Netflix Titus environment)
+	// This MUST be set for each RayCluster since K8s services don't work in Titus
+	if defaultPortName == DashboardPortName {
+		if dashboardAddress, exists := rayCluster.Annotations["ray.io/dashboard-vip-address"]; exists && dashboardAddress != "" {
+			log.Info("Using per-cluster VIP annotation for Ray dashboard", "address", dashboardAddress, "cluster", rayCluster.Name)
+			return dashboardAddress, nil
+		}
+	}
+
+	// Fallback to Kubernetes service discovery (won't work in Netflix Titus)
 	headSvc := &corev1.Service{}
 	headSvcName, err := GenerateHeadServiceName(RayClusterCRD, rayCluster.Spec, rayCluster.Name)
 	if err != nil {
@@ -762,6 +783,16 @@ func GetRayDashboardClientFunc(mgr manager.Manager, useKubernetesProxy bool) fun
 	return func(rayCluster *rayv1.RayCluster, url string) (dashboardclient.RayDashboardClientInterface, error) {
 		dashboardClient := &dashboardclient.RayDashboardClient{}
 		if useKubernetesProxy {
+			// Check for per-cluster VIP annotation - if set, don't use Kubernetes proxy, use direct connection
+			if dashboardAddress, exists := rayCluster.Annotations["ray.io/dashboard-vip-address"]; exists && dashboardAddress != "" {
+				ctrl.Log.Info("Per-cluster VIP detected, using direct connection instead of Kubernetes proxy", "address", dashboardAddress, "cluster", rayCluster.Name)
+				dashboardClient.InitClient(&http.Client{
+					Timeout: 2 * time.Second,
+				}, dashboardAddress)
+				return dashboardClient, nil
+			}
+
+			// Fallback to original Kubernetes proxy behavior
 			var err error
 			headSvcName := rayCluster.Status.Head.ServiceName
 			if headSvcName == "" {

@@ -178,12 +178,14 @@ func (r *RayServiceReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 		logger.Info(logMsg)
 		headSvc, serveSvc, err = r.reconcileServicesToReadyCluster(ctx, rayServiceInstance, targetCluster)
 		if err != nil {
-			return ctrl.Result{RequeueAfter: ServiceDefaultRequeueDuration}, err
+			// Ignore service reconciliation errors as K8s services don't work in this environment (Netflix Titus)
+			logger.Info("Ignoring service reconciliation error (services not used in this environment)", "error", err)
 		}
 
 		if headSvc == nil || serveSvc == nil {
-			panic("Both head and serve services are nil before calculate RayService status. " +
-				"This should never happen. Please open a GitHub issue in the KubeRay repository.")
+			// Services may be nil if they failed to reconcile (e.g., in Netflix Titus environment)
+			// This is acceptable as services are not used in this environment
+			logger.Info("Services are nil after reconciliation (expected in environments without K8s service support)")
 		}
 	}
 
@@ -212,14 +214,17 @@ func (r *RayServiceReconciler) Reconcile(ctx context.Context, request ctrl.Reque
 }
 
 func (r *RayServiceReconciler) reconcileServicesToReadyCluster(ctx context.Context, rayServiceInstance *rayv1.RayService, rayClusterInstance *rayv1.RayCluster) (*corev1.Service, *corev1.Service, error) {
+	logger := ctrl.LoggerFrom(ctx)
 	// Create K8s services if they don't exist. If they do exist, update the services to point to the RayCluster passed in.
 	headSvc, err := r.reconcileServices(ctx, rayServiceInstance, rayClusterInstance, utils.HeadService)
 	if err != nil {
-		return headSvc, nil, err
+		// Ignore service reconciliation errors as K8s services don't work in this environment (Netflix Titus)
+		logger.Info("Ignoring head service reconciliation error (services not used in this environment)", "error", err)
 	}
 	serveSvc, err := r.reconcileServices(ctx, rayServiceInstance, rayClusterInstance, utils.ServingService)
 	if err != nil {
-		return headSvc, serveSvc, err
+		// Ignore service reconciliation errors as K8s services don't work in this environment (Netflix Titus)
+		logger.Info("Ignoring serve service reconciliation error (services not used in this environment)", "error", err)
 	}
 	return headSvc, serveSvc, nil
 }
